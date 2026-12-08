@@ -13,6 +13,10 @@ public interface HotelRepository extends JpaRepository<Hotel, Long> {
     @Query("SELECT DISTINCT h FROM Hotel h LEFT JOIN FETCH h.rooms r LEFT JOIN FETCH r.images")
     List<Hotel> findAllWithRoomsAndImages();
 
+    // Rooms without their images: enough to describe the whole catalog to the AI assistant.
+    @Query("SELECT DISTINCT h FROM Hotel h LEFT JOIN FETCH h.rooms ORDER BY h.id")
+    List<Hotel> findAllWithRooms();
+
     @Query("SELECT DISTINCT h FROM Hotel h LEFT JOIN FETCH h.rooms r LEFT JOIN FETCH r.images WHERE h.id = :id")
     Optional<Hotel> findByIdWithRoomsAndImages(@Param("id") Long id);
 }

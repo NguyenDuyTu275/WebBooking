@@ -18,6 +18,7 @@ import com.Nhom2.booking.repository.AppConfigRepository;
 import com.Nhom2.booking.repository.HotelRepository;
 import com.Nhom2.booking.repository.RoomRepository;
 import com.Nhom2.booking.security.JwtUtil;
+import com.Nhom2.booking.security.RateLimiter;
 import com.Nhom2.booking.service.ImageStorageService;
 import com.Nhom2.booking.service.ReceiptService;
 import com.Nhom2.booking.service.ReviewService;
@@ -96,6 +97,9 @@ class SecurityRulesTest {
 
     @MockitoBean
     private ReceiptService receiptService;
+
+    @MockitoBean
+    private RateLimiter rateLimiter;
 
     @Test
     void debugEndpointThatLeakedPasswordHashesNoLongerExists() throws Exception {

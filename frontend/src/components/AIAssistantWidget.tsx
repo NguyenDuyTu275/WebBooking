@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { chatApi, ChatMessage } from '../api';
+import { getErrorMessage, getErrorStatus } from '../utils/errors';
 
 type Message = ChatMessage;
 
@@ -44,8 +45,11 @@ const AIAssistantWidget: React.FC = () => {
       
       const botReply = data.reply || t('reviews.chat.fallbackReply');
       setMessages([...updated, { role: 'assistant', content: botReply }]);
-    } catch {
-      setMessages([...updated, { role: 'assistant', content: t('reviews.chat.connectionError') }]);
+    } catch (error) {
+      // A 429 carries the server's translated "too many messages" text; other failures keep the generic message.
+      const fallback = t('reviews.chat.connectionError');
+      const content = getErrorStatus(error) === 429 ? getErrorMessage(error, fallback) : fallback;
+      setMessages([...updated, { role: 'assistant', content }]);
     } finally {
       setLoading(false);
     }

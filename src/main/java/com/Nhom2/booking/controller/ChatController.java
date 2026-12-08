@@ -1,8 +1,12 @@
 package com.Nhom2.booking.controller;
 
 import com.Nhom2.booking.entity.AppConfig;
+import com.Nhom2.booking.exception.TooManyRequestsException;
 import com.Nhom2.booking.i18n.Messages;
 import com.Nhom2.booking.repository.AppConfigRepository;
+import com.Nhom2.booking.repository.HotelRepository;
+import com.Nhom2.booking.security.RateLimiter;
+import com.Nhom2.booking.service.HotelCatalogPrompt;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.i18n.LocaleContextHolder;
@@ -10,9 +14,11 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -31,29 +37,46 @@ public class ChatController {
     static final int MAX_MESSAGES = 20;
     static final int MAX_MESSAGE_LENGTH = 2000;
     private static final int MAX_HOTEL_FIELD_LENGTH = 500;
+    // Every reply is paid for with the team's OpenAI key, so each account gets a budget (per instance, in memory).
+    static final int MAX_CHAT_REQUESTS = 20;
+    static final Duration CHAT_LIMIT_WINDOW = Duration.ofMinutes(10);
 
     private final AppConfigRepository configRepository;
+    private final HotelRepository hotelRepository;
     private final RestTemplate restTemplate;
     private final Messages messages;
+    private final RateLimiter rateLimiter;
 
-    public ChatController(AppConfigRepository configRepository, RestTemplate restTemplate, Messages messages) {
+    public ChatController(
+            AppConfigRepository configRepository,
+            HotelRepository hotelRepository,
+            RestTemplate restTemplate,
+            Messages messages,
+            RateLimiter rateLimiter) {
         this.configRepository = configRepository;
+        this.hotelRepository = hotelRepository;
         this.restTemplate = restTemplate;
         this.messages = messages;
+        this.rateLimiter = rateLimiter;
     }
 
     @PostMapping
     @SuppressWarnings("unchecked")
-    public ResponseEntity<?> chatWithAI(@RequestBody ChatRequest request) {
+    public ResponseEntity<?> chatWithAI(@RequestBody ChatRequest request, Authentication authentication) {
         List<Map<String, String>> conversation = sanitizeMessages(request.getMessages());
         if (conversation.isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("reply", messages.get("error.ai.invalidMessage")));
+        }
+        // Outside the try below so GlobalExceptionHandler answers 429 instead of "AI unavailable".
+        if (!rateLimiter.tryAcquire("chat:" + authentication.getName(), MAX_CHAT_REQUESTS, CHAT_LIMIT_WINDOW)) {
+            throw new TooManyRequestsException("error.ai.tooManyRequests");
         }
 
         try {
             AppConfig apiKeyConfig = configRepository.findById("OPENAI_API_KEY")
                     .orElseThrow(() -> new IllegalStateException("OPENAI_API_KEY not found"));
             String openAiApiKey = apiKeyConfig.getConfigValue();
+            String catalog = HotelCatalogPrompt.describe(hotelRepository.findAllWithRooms());
 
             Map<String, Object> hotelInfo = request.getHotelInfo() == null ? Map.of() : request.getHotelInfo();
             String systemPrompt = String.format(
@@ -62,36 +85,22 @@ public class ChatController {
                 Bạn đang hỗ trợ khách tại khách sạn: "%s" (%s) - Rating: %s/10.
                 Mô tả: %s
 
-                Bạn có thông tin đầy đủ về TẤT CẢ khách sạn trong hệ thống:
+                Bạn có thông tin đầy đủ về TẤT CẢ khách sạn trong hệ thống (giá mỗi đêm, lấy trực tiếp từ hệ thống):
 
-                1. Lucien Hanoi Lakeside Rooftop & Bar (4.8★): Classic Double 1.2tr | Junior 1.4tr | Junior City View 1.6tr | Executive 2.2tr | Executive Balcony 2.6tr | Signature Suite 3.8tr | Family Suite 4.2-5tr
-                2. Solare De Monte Hotel & Spa (4.7★): Junior 1.4tr | Deluxe 1.8tr | Junior Suite 2tr | Premier 2.4tr | Connecting 2.8tr | Family 3.2tr
-                3. Hanoi Emerald Waters Hotel & Spa (4.6★): Junior 1.3tr | Deluxe 1.6tr | Deluxe Family 2.4tr | Family City View 3tr
-                4. Hotel Emerald Waters Classy (4.5★): Superior 1.4tr | Deluxe 1.8tr | Connecting 2.6tr | Suite Balcony 3.5tr | Family Suite 4.5tr
-                5. Hanoi Emerald Waters Valley (4.5★): Deluxe 1.5tr | Executive 2tr | Family Suite 3.8tr
-                6. Hanoi Dalvostro Valentino (4.7★): Classic 1.3tr | Deluxe 1.9tr | Junior Suite 2.4tr | Connecting 2.8tr | Suite 3.2tr | Valentino Suite 5.5tr
-                7. San Premium Hotel (4.6★): Deluxe 1.7tr | Junior City View 2.1tr | Premium Balcony 2.8tr | Family 4tr
-                8. H Hotel L Art Hanoi (4.8★): Junior 1.5tr | Deluxe 2tr | Executive Balcony 2.6tr | Executive City View 2.8tr | Privilege 3.2tr | Family 4tr | L'Art Signature 6tr
-                9. La Belle Maison (4.7★): Suite Balcony Double/Twin 3.5tr | Executive Suite Lake View 5tr
-                10. San Palace Hotel (4.6★): Deluxe 1.9tr | Premium City View 2.4tr | Executive Balcony 3tr | Family Suite 4.2tr
-                11. San Boutique Hotel (4.5★): Deluxe 1.6tr | Premium Balcony 2.2tr | Executive Balcony 2.8tr | Family 4tr
-                12. Old Quarter Hotel (4.4★): Standard Double 1.1tr | Executive Triple 2tr | King Lake View 2.6tr | Family Suite 3.8tr | Suite Balcony 4.5tr
-                13. Casa Valentina Hotel (4.6★): Deluxe 1.8tr | Suite City View 3.2tr | Suite Balcony 3.8tr | Family Suite 5tr
-
-                PHÒNG RẺ NHẤT hệ thống: Standard Double tại Old Quarter Hotel - 1.100.000đ/đêm
-                PHÒNG ĐẮT NHẤT: L'Art Signature tại H Hotel L Art Hanoi - 6.000.000đ/đêm
-                TẤT CẢ khách sạn đều ở Hà Nội.
+                %s
 
                 Quy tắc:
                 - %s
                 - Khi tư vấn hãy hỏi thêm: số người, ngân sách, có trẻ em không
                 - KHÔNG được nói "không có thông tin" vì bạn đã có đủ dữ liệu ở trên
+                - Chỉ giới thiệu khách sạn, phòng và giá có trong danh sách trên, không tự bịa thêm
                 - Giá hiển thị dạng: 1.200.000đ/đêm
                 """,
                 hotelField(hotelInfo, "name"),
                 hotelField(hotelInfo, "city"),
                 hotelField(hotelInfo, "ratingAvg"),
                 hotelField(hotelInfo, "description"),
+                catalog,
                 replyLanguageRule(LocaleContextHolder.getLocale())
             );
 
