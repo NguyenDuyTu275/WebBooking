@@ -39,3 +39,8 @@ google.client-id=${GOOGLE_CLIENT_ID}
 # Gemini: đọc hóa đơn admin quét bằng máy ảnh. Thiếu khóa thì đọc dòng GEMINI_API_KEY trong bảng app_config.
 gemini.api-key=${GEMINI_API_KEY:}
 gemini.model=${GEMINI_MODEL:gemini-flash-latest}
+
+# Extra front-end origins for CORS and the chat WebSocket, comma-separated, e.g. a custom domain:
+# CORS_EXTRA_ORIGINS=https://booking.example.com (localhost, *.vercel.app and *.railway.app are always allowed)
+cors.extra-origins=${CORS_EXTRA_ORIGINS:}
+
