@@ -1,5 +1,8 @@
 # Booking Nhóm 2 — Hệ thống đặt phòng khách sạn
 
+[![CI](https://github.com/NguyenDuyTu275/RIPT1307-03-2026-Nhom2-KTHP/actions/workflows/ci.yml/badge.svg)](https://github.com/NguyenDuyTu275/RIPT1307-03-2026-Nhom2-KTHP/actions/workflows/ci.yml)
+[![Security](https://github.com/NguyenDuyTu275/RIPT1307-03-2026-Nhom2-KTHP/actions/workflows/security.yml/badge.svg)](https://github.com/NguyenDuyTu275/RIPT1307-03-2026-Nhom2-KTHP/actions/workflows/security.yml)
+
 Ứng dụng đặt phòng khách sạn gồm:
 
 - **Backend**: Spring Boot 3.5 (Java 17), Spring Security + JWT, JPA/PostgreSQL (Supabase), thanh toán VietQR + webhook Sepay, trợ lý AI qua OpenAI.
@@ -92,6 +95,10 @@ cd frontend
 npm run lint
 npm test          # Vitest
 npm run build
+
+# Cả hệ thống trong Docker (PostgreSQL, backend, frontend) rồi smoke test
+docker compose up -d --build --wait
+bash scripts/smoke-test.sh
 ```
 
 > `BackendcuoikyApplicationTests` khởi động toàn bộ ứng dụng và **kết nối tới database thật** đang cấu hình. Đừng chạy test này với database production.
@@ -123,8 +130,9 @@ Giới hạn chống dò mật khẩu/spam (theo tài khoản/email, lưu trong 
 
 Quy tắc đầy đủ nằm trong [`SecurityConfig.java`](src/main/java/com/Nhom2/booking/config/SecurityConfig.java) và được kiểm tra bởi [`SecurityRulesTest`](src/test/java/com/Nhom2/booking/config/SecurityRulesTest.java).
 
-## Deploy
+## Deploy và DevOps
 
-- **Backend**: Railway build từ [`Dockerfile`](Dockerfile). Khai báo đủ các biến môi trường ở bảng trên trong dashboard Railway (đặc biệt `SUPABASE_URL`, `SUPABASE_KEY`, `JPA_DDL_AUTO=validate`).
-- **CI**: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) chạy test backend và lint/test/build frontend cho mỗi push vào `main` và mỗi pull request.
+- **Backend**: Render build từ [`Dockerfile`](Dockerfile) theo [`render.yaml`](render.yaml), chỉ deploy commit đã qua hết các check trên GitHub.
 - **Frontend**: Vercel, thư mục gốc là `frontend/`.
+- **Chạy cả hệ thống trên máy** kèm giám sát: `docker compose --profile monitoring up -d --build --wait` → trang web http://localhost:8088, Grafana http://localhost:3000.
+- CI/CD, giám sát (Spring Boot Actuator, Prometheus, Grafana), quét bảo mật, sao lưu database, theo dõi uptime và đưa trang lên tên miền riêng qua Cloudflare Tunnel: xem [`docs/DEVOPS.md`](docs/DEVOPS.md).
