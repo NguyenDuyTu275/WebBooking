@@ -1,0 +1,12 @@
+# Dashboards are files in monitoring/grafana/dashboards (mounted at /etc/grafana/dashboards).
+# Edits made in the UI are not saved; change the JSON file instead (or export it from the UI into that file).
+apiVersion: 1
+
+providers:
+  - name: webbooking
+    folder: WebBooking
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards

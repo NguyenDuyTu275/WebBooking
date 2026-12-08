@@ -1,0 +1,13 @@
+# Rebuilt inside the image
+node_modules
+dist
+
+# Local-only settings must not leak into the image; .env.production (public values) is kept
+.env
+.env.local
+.env.*.local
+
+*.log
+.vercel
+Dockerfile
+.dockerignore

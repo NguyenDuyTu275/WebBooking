@@ -1,0 +1,51 @@
+# Prometheus for the local stack (docker compose --profile monitoring). Explained in docs/DEVOPS.md.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: [localhost:9090]
+
+  # The application's own metrics (Spring Boot Actuator + Micrometer): requests per endpoint and status, response
+  # time histograms, JVM memory and the Hikari connection pool. 8081 is the management port, kept off the host.
+  - job_name: backend
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [backend:8081]
+
+  # Synthetic checks: blackbox-exporter requests each URL and reports probe_success and probe_duration_seconds.
+  # Prometheus asks blackbox:9115/probe?target=<url>, the relabeling below builds that request.
+  - job_name: blackbox-http
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          # Backend process answers
+          - http://backend:8080/
+          # Public API that reads the database
+          - http://backend:8080/hotels
+          # React app served by nginx
+          - http://frontend/
+          # Same API through the nginx proxy, the way the browser calls it
+          - http://frontend/proxy/hotels
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  - job_name: blackbox-exporter
+    static_configs:
+      - targets: [blackbox:9115]
+
+  - job_name: postgres
+    static_configs:
+      - targets: [postgres-exporter:9187]
