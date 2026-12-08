@@ -2,6 +2,7 @@ package com.Nhom2.booking.config;
 
 import com.Nhom2.booking.security.JwtFilter;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -53,6 +54,9 @@ public class SecurityConfig {
                                 "/error"
                         ).permitAll()
                         .requestMatchers("/").permitAll()
+                        // Health probes on the public port; health and metrics on the management port (not published)
+                        .requestMatchers("/livez", "/readyz").permitAll()
+                        .requestMatchers(EndpointRequest.to("health", "prometheus")).permitAll()
                         .requestMatchers("/api/webhook/**").permitAll()
                         // WebSocket handshake; the STOMP CONNECT frame is authenticated by StompAuthChannelInterceptor
                         .requestMatchers("/ws", "/ws/**").permitAll()
