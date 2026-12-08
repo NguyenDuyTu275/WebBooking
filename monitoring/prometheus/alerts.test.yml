@@ -1,0 +1,153 @@
+# Unit tests for alerts.yml. Run from the repo root (CI does the same):
+#   docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /etc/prometheus/alerts.test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: An endpoint has to fail for 2 minutes before EndpointDown fires
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-http", instance="http://backend:8080/hotels"}'
+        values: "1 1 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: EndpointDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: EndpointDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox-http
+              instance: http://backend:8080/hotels
+            exp_annotations:
+              summary: "http://backend:8080/hotels is not answering"
+              description: "blackbox-exporter has had no 2xx response from http://backend:8080/hotels for 2 minutes."
+
+  - name: A single failed probe does not page anyone
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-http", instance="http://frontend/"}'
+        values: "1 0 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: EndpointDown
+        exp_alerts: []
+
+  - name: Responses slower than 2 seconds on average raise EndpointSlow
+    interval: 1m
+    input_series:
+      - series: 'probe_duration_seconds{job="blackbox-http", instance="http://frontend/proxy/hotels"}'
+        values: "3x15"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: EndpointSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: blackbox-http
+              instance: http://frontend/proxy/hotels
+            exp_annotations:
+              summary: "http://frontend/proxy/hotels is slow"
+              description: "Average response time over the last 5 minutes is 3s."
+
+  - name: More than 5 percent of API requests failing for 5 minutes raises HighServerErrorRate
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="backend", instance="backend:8081", method="POST", uri="/bookings", status="201", outcome="SUCCESS"}'
+        values: "0+90x15"
+      - series: 'http_server_requests_seconds_count{job="backend", instance="backend:8081", method="POST", uri="/bookings", status="500", outcome="SERVER_ERROR"}'
+        values: "0+10x15"
+      # Health checks succeed all along; counted, they would bring the ratio under 1%
+      - series: 'http_server_requests_seconds_count{job="backend", instance="backend:8081", method="GET", uri="/readyz", status="200", outcome="SUCCESS"}'
+        values: "0+1000x15"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HighServerErrorRate
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HighServerErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: backend:8081
+            exp_annotations:
+              summary: "More than 5% of API requests fail with a server error"
+              description: "10% of the requests to backend:8081 failed with a 5xx status over the last 5 minutes."
+
+  - name: Occasional server errors under 5 percent do not raise HighServerErrorRate
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="backend", instance="backend:8081", method="GET", uri="/hotels", status="200", outcome="SUCCESS"}'
+        values: "0+98x15"
+      - series: 'http_server_requests_seconds_count{job="backend", instance="backend:8081", method="GET", uri="/hotels", status="500", outcome="SERVER_ERROR"}'
+        values: "0+2x15"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighServerErrorRate
+        exp_alerts: []
+
+  - name: Threads waiting for a pooled connection for 2 minutes raise DatabasePoolExhausted
+    interval: 1m
+    input_series:
+      - series: 'hikaricp_connections_pending{job="backend", instance="backend:8081", application="backendcuoiky", pool="HikariPool-1"}'
+        values: "0 0 4 4 4 4 4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DatabasePoolExhausted
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: DatabasePoolExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: backend:8081
+              pool: HikariPool-1
+            exp_annotations:
+              summary: "Requests are waiting for a database connection"
+              description: "4 threads have been waiting for a connection from HikariPool-1 for 2 minutes: the pool is too small for the load, or connections are held too long (slow queries, lock waits)."
+
+  - name: Any deadlock in the booking database raises PostgresDeadlocks
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_database_deadlocks{job="postgres", instance="postgres-exporter:9187", datname="booking"}'
+        values: "0 0 0 1 1 1"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PostgresDeadlocks
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PostgresDeadlocks
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+              instance: postgres-exporter:9187
+              datname: booking
+            exp_annotations:
+              summary: "Deadlocks in the booking database"
+              description: "PostgreSQL aborted transactions that waited on each other in the last 10 minutes."
+
+  - name: Connections above 80 percent for 5 minutes raise PostgresConnectionsNearLimit
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_activity_count{instance="postgres-exporter:9187", datname="booking", state="active"}'
+        values: "85x10"
+      - series: 'pg_settings_max_connections{instance="postgres-exporter:9187"}'
+        values: "100x10"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PostgresConnectionsNearLimit
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PostgresConnectionsNearLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: postgres-exporter:9187
+            exp_annotations:
+              summary: "PostgreSQL connections above 80% of max_connections"
+              description: "85% of the allowed connections are in use."

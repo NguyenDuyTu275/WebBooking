@@ -7,8 +7,11 @@ services:
     dockerfilePath: ./Dockerfile
     plan: free
     region: singapore
-    healthCheckPath: /
-    autoDeploy: true
+    # Liveness probe from Spring Boot Actuator: answers on PORT without a token and does not depend on the
+    # database, so a database outage does not make Render restart the service in a loop
+    healthCheckPath: /livez
+    # Deploy a new commit on main only after its GitHub checks (CI and Security) pass
+    autoDeployTrigger: checksPass
     envVars:
       - key: SPRING_DATASOURCE_URL
         sync: false
@@ -32,6 +35,10 @@ services:
       - key: SEPAY_API_KEY
         sync: false
       - key: GOOGLE_CLIENT_ID
+        sync: false
+      # Ten mien rieng cua frontend, vd https://booking.example.com (cach nhau dau phay):
+      # thieu thi trinh duyet tren ten mien do bi CORS va WebSocket chat tu choi
+      - key: CORS_EXTRA_ORIGINS
         sync: false
       # Khoa API Gemini de doc hoa don admin quet bang may anh
       - key: GEMINI_API_KEY

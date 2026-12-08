@@ -1,0 +1,10 @@
+# blackbox-exporter modules used by the blackbox-http job in monitoring/prometheus/prometheus.yml
+modules:
+  http_2xx:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      # Any 2xx counts as up
+      valid_status_codes: []
+      preferred_ip_protocol: ip4

@@ -1,0 +1,124 @@
+name: Database backup
+
+# Daily dump of the production database (the public schema on Supabase), checked by restoring it into an empty
+# PostgreSQL, then encrypted and kept as a workflow artifact for 14 days.
+#
+# Opt-in. Repository settings -> Secrets and variables -> Actions:
+#   secret   SUPABASE_DB_URL    postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
+#                               (Session pooler, port 5432: GitHub runners have no IPv6, and the direct db.<ref>.supabase.co
+#                               host is IPv6 only. Use a libpq URL like this one, not the jdbc: URL of the backend.)
+#   secret   BACKUP_PASSPHRASE  a long random string, also kept outside GitHub (password manager): without it the
+#                               backups cannot be decrypted
+#   variable BACKUP_ENABLED     true
+#
+# Encryption is not optional: this repository is public, and anyone signed in to GitHub can download its artifacts.
+
+on:
+  schedule:
+    # Every day at 19:00 UTC, 02:00 in Vietnam
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Dump, restore check, encrypt
+    if: vars.BACKUP_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # Empty database for the restore check. pg_dump must be at least the server's major version: when Supabase
+    # moves to a new major, change both postgres tags in this file.
+    services:
+      restore-check:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: restore_check
+          POSTGRES_PASSWORD: restore-check-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PG_IMAGE: postgres:17-alpine
+
+    steps:
+      - name: Check the secrets
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          ok=true
+          if [[ -z $SUPABASE_DB_URL ]]; then echo "::error::Secret SUPABASE_DB_URL is not set"; ok=false; fi
+          if [[ ${#BACKUP_PASSPHRASE} -lt 20 ]]; then echo "::error::Secret BACKUP_PASSPHRASE must be at least 20 characters"; ok=false; fi
+          $ok
+
+      - name: Dump the public schema
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          file="webbooking-$(date -u +%Y%m%dT%H%MZ).dump"
+          echo "FILE=$file" >> "$GITHUB_ENV"
+          mkdir backup
+          # The URL goes in through the environment, so it is not part of any command line
+          docker run --rm --network host -v "$PWD/backup:/backup" -e SUPABASE_DB_URL "$PG_IMAGE" \
+            sh -c 'pg_dump --dbname "$SUPABASE_DB_URL" --format custom --schema public --no-owner --no-privileges --file "/backup/$1"' \
+            sh "$file"
+          echo "Dump: $(wc -c < "backup/$file") bytes"
+
+      - name: Restore it into the empty database
+        run: |
+          # --schema public writes CREATE SCHEMA public, which fails on any database that already has it (an empty one
+          # does too), so that one entry is left out of the restore list
+          docker run --rm --network host -v "$PWD/backup:/backup:ro" -e PGPASSWORD=restore-check-only "$PG_IMAGE" \
+            sh -c 'pg_restore --list "/backup/$1" | grep -v " SCHEMA - public " > /tmp/restore.list &&
+                   pg_restore --use-list /tmp/restore.list --host localhost --username postgres --dbname restore_check \
+                     --exit-on-error --no-owner --no-privileges "/backup/$1"' \
+            sh "$FILE"
+
+          query() {
+            docker run --rm --network host -e PGPASSWORD=restore-check-only "$PG_IMAGE" \
+              psql --host localhost --username postgres --dbname restore_check --no-align --tuples-only --command "$1"
+          }
+          tables=$(query "select count(*) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'")
+          migration=$(query "select max(version::int) from flyway_schema_history where success")
+          hotels=$(query "select count(*) from hotels")
+          {
+            echo "### Backup $FILE"
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "| Restored into an empty PostgreSQL | yes |"
+            echo "| Tables | $tables |"
+            echo "| Latest Flyway migration | V$migration |"
+            echo "| Hotels | $hotels |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ $tables -lt 1 || $hotels -lt 1 ]]; then echo "::error::The restored backup is empty"; exit 1; fi
+
+      - name: Encrypt (AES-256) and delete the plain dump
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          # The passphrase is read from stdin, never from the command line
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 --compress-algo none --output "backup/$FILE.gpg" "backup/$FILE"
+          rm "backup/$FILE"
+          sha256sum "backup/$FILE.gpg"
+
+      - name: Keep the encrypted file for 14 days
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.FILE }}.gpg
+          path: backup/${{ env.FILE }}.gpg
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

@@ -1,0 +1,240 @@
+# Local full stack: PostgreSQL + Spring Boot backend + React frontend (nginx), with optional monitoring.
+#
+#   docker compose up -d --build --wait                          # app:     http://localhost:8088
+#   docker compose --profile monitoring up -d --build --wait     # + Grafana http://localhost:3000
+#                                                                #   Prometheus http://localhost:9090
+#   docker compose --profile tunnel up -d --build --wait         # + public HTTPS address on your own domain
+#                                                                #   through Cloudflare Tunnel (token in .env)
+#   docker compose down                                          # stop (add -v to delete the data too)
+#
+# Production does not use this file: the backend runs on Render (root Dockerfile), the frontend on Vercel.
+# It can also serve the site itself, from any machine that stays on, through the tunnel profile.
+# Long-running services restart with Docker (restart: unless-stopped) until they are stopped by hand.
+# Variables below come from a .env file next to this file when present (see .env.example); all are optional.
+# Guide: docs/DEVOPS.md
+
+name: webbooking
+
+x-logging: &logging
+  # Keep container logs from filling the disk
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: booking
+      POSTGRES_USER: booking
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-booking-local-only}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U booking -d booking"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks: [data]
+    logging: *logging
+
+  backend:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/booking
+      SPRING_DATASOURCE_USERNAME: booking
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-booking-local-only}
+      # Same as production (render.yaml): Flyway owns the schema, Hibernate only checks it
+      JPA_DDL_AUTO: validate
+      # Empty = a random key per start (everyone is logged out after a restart)
+      JWT_SECRET: ${JWT_SECRET:-}
+      # Optional integrations; empty turns the feature off. SUPABASE_KEY is deliberately not passed:
+      # uploads stay inside the container instead of going to the production bucket.
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
+      SEPAY_API_KEY: ${SEPAY_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # The public address when the site is served through the tunnel, e.g. https://booking.example.com:
+      # without it, browsers on that address are refused by CORS and by the chat WebSocket
+      CORS_EXTRA_ORIGINS: ${CORS_EXTRA_ORIGINS:-}
+    ports:
+      # API and Swagger UI (/swagger-ui.html), for debugging; the browser goes through the frontend
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    healthcheck:
+      # Readiness probe: the application has started and its database answers
+      test: ["CMD-SHELL", "wget -qO /dev/null http://localhost:8080/readyz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 6
+    restart: unless-stopped
+    # monitoring: Prometheus scrapes /actuator/prometheus on the management port 8081, which is not published
+    networks: [data, web, monitoring]
+    logging: *logging
+
+  # Loads the sample data once Flyway has created the tables, then exits. Safe to run again (every INSERT
+  # has ON CONFLICT DO NOTHING). data.sql still inserts users.name, a column the schema no longer has, so
+  # errors must not stop the script: hotels, rooms and images load; users, bookings and reviews do not
+  # (details in docs/DEVOPS.md). The job fails only if no hotel was loaded.
+  seed:
+    image: postgres:17-alpine
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGDATABASE: booking
+      PGUSER: booking
+      PGPASSWORD: ${POSTGRES_PASSWORD:-booking-local-only}
+    volumes:
+      - ./src/main/resources/data.sql:/seed/data.sql:ro
+    command:
+      - sh
+      - -c
+      - |
+        psql --quiet --file /seed/data.sql
+        hotels=$$(psql --no-align --tuples-only --command 'select count(*) from hotels')
+        echo "seed: $$hotels hotels in the database"
+        test "$$hotels" -gt 0
+    restart: "no"
+    networks: [data]
+    logging: *logging
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8088}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    networks: [web]
+    logging: *logging
+
+  # ---------- Monitoring (only with --profile monitoring) ----------
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://localhost:9090/-/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    networks: [monitoring]
+    logging: *logging
+
+  # Calls the app's URLs like a visitor would and reports whether they answered and how fast
+  blackbox:
+    image: prom/blackbox-exporter:v0.30.0
+    profiles: [monitoring]
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./monitoring/blackbox:/etc/blackbox:ro
+    restart: unless-stopped
+    networks: [web, monitoring]
+    logging: *logging
+
+  # Reads PostgreSQL's statistics views: connections, transactions, deadlocks, database size
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    profiles: [monitoring]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_URI: db:5432/booking?sslmode=disable
+      DATA_SOURCE_USER: booking
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD:-booking-local-only}
+    restart: unless-stopped
+    networks: [data, monitoring]
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    profiles: [monitoring]
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/webbooking-overview.json
+      # Do not send usage statistics or update checks from a local stack
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    networks: [monitoring]
+    logging: *logging
+
+  # ---------- Public address through Cloudflare Tunnel (only with --profile tunnel) ----------
+
+  # Opens an outbound connection to Cloudflare, so the site gets an HTTPS address on your own domain without
+  # opening a port on the router or revealing the home IP address. The tunnel and its public hostnames
+  # (e.g. booking.example.com -> http://frontend:80) are set up in the Cloudflare dashboard, and its token goes
+  # in .env as CLOUDFLARE_TUNNEL_TOKEN (an empty token makes cloudflared exit with "requires the ID or name of
+  # the tunnel"). The site is online only while this machine and Docker are running. Guide: docs/DEVOPS.md.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: [tunnel]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      frontend:
+        condition: service_healthy
+    extra_hosts:
+      # So a hostname can also point at another app on this machine, e.g. http://host.docker.internal:80
+      - host.docker.internal:host-gateway
+    restart: unless-stopped
+    # web: the frontend; monitoring: Grafana, if you publish it (only behind Cloudflare Access, see the guide)
+    networks: [web, monitoring]
+    logging: *logging
+
+networks:
+  # Only the backend, the seed job and the DB exporter can reach PostgreSQL
+  data:
+  # nginx <-> backend, and the blackbox prober that calls them
+  web:
+  # Prometheus, Grafana and the exporters
+  monitoring:
+
+volumes:
+  db-data:
+  prometheus-data:
+  grafana-data:

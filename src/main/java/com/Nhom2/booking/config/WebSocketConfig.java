@@ -2,6 +2,7 @@ package com.Nhom2.booking.config;
 
 import com.Nhom2.booking.security.StompAuthChannelInterceptor;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.messaging.simp.config.ChannelRegistration;
@@ -10,6 +11,8 @@ import org.springframework.scheduling.TaskScheduler;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+
+import java.util.List;
 
 /**
  * STOMP over plain WebSocket at /ws for pushing support-chat messages. Note that Vercel rewrites cannot proxy
@@ -28,19 +31,22 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final StompAuthChannelInterceptor authInterceptor;
     private final TaskScheduler heartbeatScheduler;
+    private final List<String> allowedOrigins;
 
     // @Lazy: messageBrokerTaskScheduler is defined by the broker configuration that this class configures.
     public WebSocketConfig(
             StompAuthChannelInterceptor authInterceptor,
-            @Lazy @Qualifier("messageBrokerTaskScheduler") TaskScheduler heartbeatScheduler
+            @Lazy @Qualifier("messageBrokerTaskScheduler") TaskScheduler heartbeatScheduler,
+            @Value("${cors.extra-origins:}") String extraOrigins
     ) {
         this.authInterceptor = authInterceptor;
         this.heartbeatScheduler = heartbeatScheduler;
+        this.allowedOrigins = AllowedOrigins.patterns(extraOrigins);
     }
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        registry.addEndpoint("/ws").setAllowedOriginPatterns(AllowedOrigins.PATTERNS.toArray(String[]::new));
+        registry.addEndpoint("/ws").setAllowedOriginPatterns(allowedOrigins.toArray(String[]::new));
     }
 
     @Override

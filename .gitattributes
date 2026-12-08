@@ -1,2 +1,4 @@
 /mvnw text eol=lf
 *.cmd text eol=crlf
+# Shell scripts keep LF even in Windows checkouts: bash fails on carriage returns
+*.sh text eol=lf
