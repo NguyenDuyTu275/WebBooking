@@ -1,0 +1,98 @@
+name: Uptime
+
+# Every 10 minutes, checks that production answers and can read the database (/hotels). When a check fails, an issue
+# labelled "uptime" is opened, and GitHub notifies everyone watching the repository; it is closed again on recovery.
+# A failed check does not turn the run red, so it never blocks a deploy that waits for this commit's checks.
+#
+# Opt-in. Repository settings -> Secrets and variables -> Actions -> Variables (no trailing slash), one or both:
+#   UPTIME_BACKEND_URL   the Render backend, e.g. https://<service>.onrender.com
+#   UPTIME_FRONTEND_URL  the public site: Vercel, or your own domain served through Cloudflare Tunnel.
+#                        Also checks /proxy/hotels: browser -> site -> backend -> database.
+#
+# Cost: checking the Render backend keeps the free service awake (it sleeps after 15 idle minutes), which uses
+# about 744 of the 750 free instance hours a month. A second free Render service in the same workspace would go
+# over the limit; use '*/30 * * * *' then: the service sleeps between checks and each check waits for it to start.
+# GitHub can delay scheduled runs by several minutes, and disables them after 60 days without activity in the repository.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check production
+    if: vars.UPTIME_BACKEND_URL != '' || vars.UPTIME_FRONTEND_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BACKEND_URL: ${{ vars.UPTIME_BACKEND_URL }}
+      FRONTEND_URL: ${{ vars.UPTIME_FRONTEND_URL }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Probe
+        id: probe
+        run: |
+          urls=()
+          if [[ -n $BACKEND_URL ]]; then urls+=("$BACKEND_URL/" "$BACKEND_URL/hotels"); fi
+          if [[ -n $FRONTEND_URL ]]; then urls+=("$FRONTEND_URL/" "$FRONTEND_URL/proxy/hotels"); fi
+
+          down=false
+          {
+            echo "| URL | HTTP status | Time | Result |"
+            echo "| --- | --- | --- | --- |"
+          } > report.md
+          for url in "${urls[@]}"; do
+            # A service woken from sleep can take a few minutes to start: up to 2 minutes per attempt, one retry
+            result=$(curl --silent --output /dev/null --write-out '%{http_code} %{time_total}' \
+              --max-time 120 --retry 1 --retry-delay 10 --retry-connrefused "$url" || true)
+            code=${result%% *}
+            printf -v seconds '%.2f' "${result##* }" 2>/dev/null || seconds='?'
+            if [[ $code == 200 ]]; then verdict=UP; else verdict=DOWN; down=true; fi
+            echo "| $url | $code | ${seconds}s | $verdict |" >> report.md
+          done
+          echo "HTTP status 000 means no answer at all (timeout or connection refused)." >> report.md
+
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          cat report.md
+          echo "down=$down" >> "$GITHUB_OUTPUT"
+
+      - name: Open or close the outage issue
+        env:
+          DOWN: ${{ steps.probe.outputs.down }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          now=$(date -u '+%Y-%m-%d %H:%M UTC')
+          open=$(gh issue list --label uptime --state open --limit 1 --json number --jq '.[0].number // empty')
+
+          if [[ $DOWN == true && -z $open ]]; then
+            gh label create uptime --color B60205 --description "Production outage, opened and closed by the Uptime workflow" --force
+            {
+              echo "The Uptime workflow could not reach production at $now ([run]($run_url))."
+              echo
+              cat report.md
+              echo
+              echo "This issue closes itself after the next successful check."
+            } > issue.md
+            gh issue create --title "Production is down" --label uptime --body-file issue.md
+          elif [[ $DOWN == true ]]; then
+            echo "Still down; issue #$open is already open."
+          elif [[ -n $open ]]; then
+            opened=$(gh issue view "$open" --json createdAt --jq .createdAt)
+            minutes=$(( ($(date -u +%s) - $(date -u -d "$opened" +%s)) / 60 ))
+            {
+              echo "Back up at $now, about $minutes minutes after this issue was opened ([run]($run_url))."
+              echo
+              cat report.md
+            } > recovery.md
+            gh issue close "$open" --comment "$(cat recovery.md)"
+          fi
