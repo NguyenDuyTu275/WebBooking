@@ -1,7 +1,7 @@
 # Booking Nhóm 2 — Hệ thống đặt phòng khách sạn
 
-[![CI](https://github.com/NguyenDuyTu275/RIPT1307-03-2026-Nhom2-KTHP/actions/workflows/ci.yml/badge.svg)](https://github.com/NguyenDuyTu275/RIPT1307-03-2026-Nhom2-KTHP/actions/workflows/ci.yml)
-[![Security](https://github.com/NguyenDuyTu275/RIPT1307-03-2026-Nhom2-KTHP/actions/workflows/security.yml/badge.svg)](https://github.com/NguyenDuyTu275/RIPT1307-03-2026-Nhom2-KTHP/actions/workflows/security.yml)
+[![CI](https://github.com/NguyenDuyTu275/WebBooking/actions/workflows/ci.yml/badge.svg)](https://github.com/NguyenDuyTu275/WebBooking/actions/workflows/ci.yml)
+[![Security](https://github.com/NguyenDuyTu275/WebBooking/actions/workflows/security.yml/badge.svg)](https://github.com/NguyenDuyTu275/WebBooking/actions/workflows/security.yml)
 
 Ứng dụng đặt phòng khách sạn gồm:
 
